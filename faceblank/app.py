@@ -1,0 +1,282 @@
+"""Face Blanker - desktop app.
+
+Pick an input (video file or camera), pick an output (video file or virtual
+camera), press Start. Faces are replaced with a smooth skin-toned blank.
+"""
+import base64
+import os
+import shutil
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+import cv2
+
+from faceblank.core import FaceBlanker
+
+try:
+    import pyvirtualcam
+except Exception:  # optional
+    pyvirtualcam = None
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Face Blanker")
+        self.minsize(760, 640)
+
+        self.worker = None
+        self.stop_flag = threading.Event()
+        self.latest = None          # newest preview frame (BGR)
+        self.status_text = "Ready."
+        self.blanker = None
+
+        self._build()
+        self.after(40, self._tick)
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    # ---------- UI ----------
+    def _build(self):
+        pad = {"padx": 10, "pady": 6}
+
+        inp = ttk.LabelFrame(self, text="1. Input")
+        inp.pack(fill="x", **pad)
+        self.in_mode = tk.StringVar(value="file")
+        ttk.Radiobutton(inp, text="Video file", variable=self.in_mode,
+                        value="file").grid(row=0, column=0, sticky="w", padx=6)
+        self.in_path = tk.StringVar()
+        ttk.Entry(inp, textvariable=self.in_path, width=48).grid(
+            row=0, column=1, padx=4, pady=4)
+        ttk.Button(inp, text="Browse...", command=self._pick_in).grid(
+            row=0, column=2, padx=4)
+        ttk.Radiobutton(inp, text="Camera", variable=self.in_mode,
+                        value="camera").grid(row=1, column=0, sticky="w", padx=6)
+        self.cam_idx = tk.IntVar(value=0)
+        cam = ttk.Frame(inp)
+        cam.grid(row=1, column=1, sticky="w")
+        ttk.Label(cam, text="Camera number:").pack(side="left")
+        ttk.Spinbox(cam, from_=0, to=9, width=4,
+                    textvariable=self.cam_idx).pack(side="left", padx=4)
+
+        out = ttk.LabelFrame(self, text="2. Output")
+        out.pack(fill="x", **pad)
+        self.out_mode = tk.StringVar(value="file")
+        ttk.Radiobutton(out, text="Video file", variable=self.out_mode,
+                        value="file").grid(row=0, column=0, sticky="w", padx=6)
+        self.out_path = tk.StringVar()
+        ttk.Entry(out, textvariable=self.out_path, width=48).grid(
+            row=0, column=1, padx=4, pady=4)
+        ttk.Button(out, text="Save as...", command=self._pick_out).grid(
+            row=0, column=2, padx=4)
+        vc_text = "Virtual camera (use in Zoom, OBS, Teams...)"
+        if pyvirtualcam is None:
+            vc_text += " - not available in this build"
+        self.vc_radio = ttk.Radiobutton(out, text=vc_text,
+                                        variable=self.out_mode, value="vcam")
+        self.vc_radio.grid(row=1, column=0, columnspan=3, sticky="w", padx=6)
+        if pyvirtualcam is None:
+            self.vc_radio.state(["disabled"])
+
+        tune = ttk.LabelFrame(self, text="3. Tuning")
+        tune.pack(fill="x", **pad)
+        self.pad_v = tk.DoubleVar(value=0.15)
+        self.hold_v = tk.IntVar(value=6)
+        self.score_v = tk.DoubleVar(value=0.6)
+        self.grain_v = tk.DoubleVar(value=2.0)
+        rows = [("Coverage (padding)", self.pad_v, 0.0, 0.6),
+                ("Hold frames after a miss", self.hold_v, 0, 30),
+                ("Detector sensitivity (lower = catches more)", self.score_v,
+                 0.2, 0.95),
+                ("Grain", self.grain_v, 0.0, 8.0)]
+        for i, (label, var, lo, hi) in enumerate(rows):
+            ttk.Label(tune, text=label).grid(row=i, column=0, sticky="w",
+                                             padx=6)
+            ttk.Scale(tune, from_=lo, to=hi, variable=var, length=300,
+                      command=lambda _=None: self._apply_tuning()).grid(
+                row=i, column=1, padx=6, pady=2)
+        tune.columnconfigure(1, weight=1)
+
+        ctl = ttk.Frame(self)
+        ctl.pack(fill="x", **pad)
+        self.start_btn = ttk.Button(ctl, text="Start", command=self._start)
+        self.start_btn.pack(side="left")
+        self.stop_btn = ttk.Button(ctl, text="Stop", command=self._stop,
+                                   state="disabled")
+        self.stop_btn.pack(side="left", padx=6)
+        self.progress = ttk.Progressbar(ctl, mode="determinate", length=260)
+        self.progress.pack(side="left", padx=10)
+        self.status = ttk.Label(ctl, text=self.status_text)
+        self.status.pack(side="left")
+
+        self.preview = tk.Label(self, bg="#222", text="Preview",
+                                fg="#888")
+        self.preview.pack(fill="both", expand=True, **pad)
+        self._photo = None
+
+    def _pick_in(self):
+        p = filedialog.askopenfilename(
+            filetypes=[("Video", "*.mp4 *.mov *.avi *.mkv *.m4v *.webm"),
+                       ("All files", "*.*")])
+        if p:
+            self.in_path.set(p)
+            self.in_mode.set("file")
+            if not self.out_path.get():
+                base, _ = os.path.splitext(p)
+                self.out_path.set(base + "_blanked.mp4")
+
+    def _pick_out(self):
+        p = filedialog.asksaveasfilename(defaultextension=".mp4",
+                                         filetypes=[("MP4 video", "*.mp4")])
+        if p:
+            self.out_path.set(p)
+            self.out_mode.set("file")
+
+    def _apply_tuning(self):
+        if self.blanker:
+            self.blanker.configure(pad=self.pad_v.get(),
+                                   hold=int(self.hold_v.get()),
+                                   score=self.score_v.get(),
+                                   grain=self.grain_v.get())
+
+    # ---------- run control ----------
+    def _start(self):
+        if self.in_mode.get() == "file" and not os.path.exists(
+                self.in_path.get()):
+            return messagebox.showwarning("Face Blanker",
+                                          "Choose an input video first.")
+        if self.out_mode.get() == "file" and not self.out_path.get():
+            return messagebox.showwarning("Face Blanker",
+                                          "Choose where to save the output.")
+        if (self.in_mode.get() == "file" and self.out_mode.get() == "file"
+                and os.path.abspath(self.in_path.get()) ==
+                os.path.abspath(self.out_path.get())):
+            return messagebox.showwarning(
+                "Face Blanker", "Output must be a different file from the "
+                "input, so the original is never overwritten.")
+        self.stop_flag.clear()
+        self.start_btn.state(["disabled"])
+        self.stop_btn.state(["!disabled"])
+        self.progress["value"] = 0
+        self.worker = threading.Thread(target=self._run, daemon=True)
+        self.worker.start()
+
+    def _stop(self):
+        self.stop_flag.set()
+
+    def _close(self):
+        self.stop_flag.set()
+        self.destroy()
+
+    def _finish(self, msg):
+        self.status_text = msg
+        self.start_btn.state(["!disabled"])
+        self.stop_btn.state(["disabled"])
+
+    # ---------- worker thread ----------
+    def _run(self):
+        try:
+            self._process()
+        except Exception as e:  # show errors instead of dying silently
+            self.status_text = f"Error: {e}"
+        finally:
+            self.after(0, lambda: self._finish(self.status_text))
+
+    def _process(self):
+        live = self.in_mode.get() == "camera"
+        src = int(self.cam_idx.get()) if live else self.in_path.get()
+        cap = cv2.VideoCapture(src)
+        if not cap.isOpened():
+            self.status_text = "Error: can't open the input."
+            return
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30
+        W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        total = 0 if live else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        self.status_text = "Loading face detector..."
+        self.blanker = FaceBlanker(self.pad_v.get(), int(self.hold_v.get()),
+                                   self.score_v.get(), self.grain_v.get())
+
+        writer = vcam = None
+        tmp = None
+        if self.out_mode.get() == "vcam":
+            if pyvirtualcam is None:
+                self.status_text = "Error: virtual camera not available."
+                return
+            vcam = pyvirtualcam.Camera(width=W, height=H, fps=fps,
+                                       fmt=pyvirtualcam.PixelFormat.BGR)
+        else:
+            tmp = self.out_path.get() + ".noaudio.mp4"
+            writer = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"),
+                                     fps, (W, H))
+
+        n = 0
+        self.status_text = "Running..."
+        while not self.stop_flag.is_set():
+            ok, frame = cap.read()
+            if not ok:
+                break
+            frame = self.blanker.process(frame)
+            if vcam:
+                vcam.send(frame)
+                vcam.sleep_until_next_frame()
+            else:
+                writer.write(frame)
+            self.latest = frame
+            n += 1
+            if total:
+                self.progress["value"] = 100 * n / total
+        cap.release()
+        if writer:
+            writer.release()
+        if vcam:
+            vcam.close()
+
+        if tmp:
+            done = self._mux_audio(tmp, self.in_path.get() if not live else None)
+            self.status_text = ("Saved: " if done else "Saved (no audio): ") + \
+                self.out_path.get()
+        else:
+            self.status_text = "Stopped."
+
+    def _mux_audio(self, tmp, original):
+        out = self.out_path.get()
+        ff = shutil.which("ffmpeg")
+        if ff and original:
+            r = subprocess.run(
+                [ff, "-y", "-loglevel", "error", "-i", tmp, "-i", original,
+                 "-map", "0:v", "-map", "1:a?", "-c:v", "libx264", "-crf",
+                 "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest",
+                 out])
+            if r.returncode == 0:
+                os.remove(tmp)
+                return True
+        os.replace(tmp, out)
+        return False
+
+    # ---------- UI refresh ----------
+    def _tick(self):
+        self.status.config(text=self.status_text)
+        f = self.latest
+        if f is not None:
+            h, w = f.shape[:2]
+            maxw = max(200, self.preview.winfo_width() - 4)
+            maxh = max(150, self.preview.winfo_height() - 4)
+            s = min(maxw / w, maxh / h, 1.0)
+            small = cv2.resize(f, (int(w * s), int(h * s)))
+            ok, png = cv2.imencode(".png", small)
+            if ok:
+                self._photo = tk.PhotoImage(
+                    data=base64.b64encode(png.tobytes()))
+                self.preview.config(image=self._photo, text="")
+        self.after(40, self._tick)
+
+
+def main():
+    App().mainloop()
+
+
+if __name__ == "__main__":
+    main()
