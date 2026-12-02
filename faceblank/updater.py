@@ -1,0 +1,135 @@
+"""Self-update from GitHub Releases.
+
+Flow: ask GitHub for the latest release, compare versions, download the zip
+for this operating system, then hand off to a tiny helper script that waits
+for the app to exit, swaps the files in place and relaunches it.
+Only works for the packaged app; when run from source it just reports.
+"""
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+from faceblank.version import __version__
+
+REPO = "TommyJLeigh/Face-blanker"
+API = f"https://api.github.com/repos/{REPO}/releases/latest"
+ASSETS = {"Windows": "FaceBlanker-Windows.zip", "Darwin": "FaceBlanker-macOS.zip"}
+
+
+def is_packaged():
+    return bool(getattr(sys, "frozen", False))
+
+
+def parse_version(v):
+    nums = re.findall(r"\d+", v or "")
+    return tuple(int(n) for n in nums[:3]) or (0,)
+
+
+def is_newer(latest, current):
+    a, b = parse_version(latest), parse_version(current)
+    n = max(len(a), len(b))
+    return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
+
+
+def check_latest():
+    """Return (version, download_url, notes) for the newest release, or raise."""
+    req = urllib.request.Request(API, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "FaceBlanker-updater"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        data = json.load(r)
+    asset_name = ASSETS.get(platform.system())
+    url = None
+    for a in data.get("assets", []):
+        if a.get("name") == asset_name:
+            url = a.get("browser_download_url")
+    return data.get("tag_name", ""), url, data.get("body") or ""
+
+
+def update_available():
+    """(True, version, url, notes) if a newer release exists, else (False, ...)."""
+    version, url, notes = check_latest()
+    return (bool(url) and is_newer(version, __version__)), version, url, notes
+
+
+def download(url, progress=None):
+    dest_dir = tempfile.mkdtemp(prefix="faceblank-update-")
+    zpath = os.path.join(dest_dir, "update.zip")
+    req = urllib.request.Request(url, headers={"User-Agent": "FaceBlanker-updater"})
+    with urllib.request.urlopen(req, timeout=30) as r, open(zpath, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = r.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if progress and total:
+                progress(100 * done / total)
+    extract = os.path.join(dest_dir, "new")
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(extract)
+    return extract
+
+
+def _install_target():
+    """The folder (Windows) or .app bundle (macOS) that is currently running."""
+    exe = os.path.abspath(sys.executable)
+    if platform.system() == "Darwin":
+        # .../FaceBlanker.app/Contents/MacOS/FaceBlanker
+        return os.path.dirname(os.path.dirname(os.path.dirname(exe)))
+    return os.path.dirname(exe)
+
+
+def apply_and_restart(extracted):
+    """Spawn the helper that swaps files after this process exits. The caller
+    must quit the app right after this returns True."""
+    if not is_packaged():
+        return False
+    pid = os.getpid()
+    target = _install_target()
+    system = platform.system()
+    script_dir = os.path.dirname(extracted)
+
+    if system == "Windows":
+        src = os.path.join(extracted, "FaceBlanker")
+        if not os.path.isdir(src):
+            return False
+        bat = os.path.join(script_dir, "apply_update.bat")
+        exe = os.path.join(target, os.path.basename(sys.executable))
+        with open(bat, "w") as f:
+            f.write(
+                "@echo off\r\n"
+                ":wait\r\n"
+                f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
+                "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
+                f'robocopy "{src}" "{target}" /E /NFL /NDL /NJH /NJS /NP >nul\r\n'
+                f'start "" "{exe}"\r\n')
+        flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, new group, no window
+        subprocess.Popen(["cmd", "/c", bat], creationflags=flags, close_fds=True)
+        return True
+
+    if system == "Darwin":
+        src = os.path.join(extracted, "FaceBlanker.app")
+        if not os.path.isdir(src):
+            return False
+        sh = os.path.join(script_dir, "apply_update.sh")
+        with open(sh, "w") as f:
+            f.write(
+                "#!/bin/sh\n"
+                f"while kill -0 {pid} 2>/dev/null; do sleep 1; done\n"
+                f'rm -rf "{target}"\n'
+                f'mv "{src}" "{target}"\n'
+                f'xattr -cr "{target}" 2>/dev/null\n'
+                f'open "{target}"\n')
+        subprocess.Popen(["/bin/sh", sh], start_new_session=True, close_fds=True)
+        return True
+
+    return False

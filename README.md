@@ -23,8 +23,20 @@ Notes
   and always review the result before publishing.
 
 ## Build the app
-Push a tag (`git tag v0.1.0 && git push --tags`) or run the **Build apps**
-workflow manually on GitHub. It builds Windows and macOS apps.
+On GitHub: **Actions** -> **Build apps** -> **Run workflow**, then choose
+**Windows**, **macOS** or **Both**. The finished zip appears on that run under
+Artifacts.
+
+To publish an update that installed apps can pick up themselves, push a tag
+(`git tag v0.1.1 && git push --tags`). A tag always builds both and attaches
+them to a Release.
+
+## Updates
+The packaged app checks GitHub Releases on startup. If a newer version exists
+it shows an **Update now** bar; clicking it downloads the update, swaps the
+files in place and restarts. The repo must be public for this check to work.
+Installing into a protected folder (e.g. Program Files) may block the swap;
+keep the app somewhere you own, like Documents or Desktop.
 
 ## Run from source
 ```

@@ -1,22 +1,44 @@
 name: Build apps
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: "Which app to build"
+        type: choice
+        options:
+          - Windows
+          - macOS
+          - Both
+        default: Windows
+  push:
+    tags: ["v*"]   # a release tag builds both, so the in-app updater has both files
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          CHOICE: ${{ github.event.inputs.platform || 'Both' }}
+        run: |
+          WIN='{"os":"windows-latest","name":"FaceBlanker-Windows","sep":";"}'
+          MAC='{"os":"macos-latest","name":"FaceBlanker-macOS","sep":":"}'
+          case "$CHOICE" in
+            Windows) M="[$WIN]" ;;
+            macOS)   M="[$MAC]" ;;
+            *)       M="[$WIN,$MAC]" ;;
+          esac
+          echo "matrix={\"include\":$M}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: FaceBlanker-Windows
-            sep: ';'
-          - os: macos-latest
-            name: FaceBlanker-macOS
-            sep: ':'
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -27,6 +49,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
+      - name: Stamp version from tag
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: echo "__version__ = \"${GITHUB_REF_NAME#v}\"" > faceblank/version.py
       - name: Download face model
         shell: bash
         run: |

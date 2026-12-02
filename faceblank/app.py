@@ -13,7 +13,9 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2
 
+from faceblank import updater
 from faceblank.core import FaceBlanker
+from faceblank.version import __version__
 
 try:
     import pyvirtualcam
@@ -24,7 +26,7 @@ except Exception:  # optional
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Face Blanker")
+        self.title(f"Face Blanker {__version__}")
         self.minsize(760, 640)
 
         self.worker = None
@@ -33,13 +35,26 @@ class App(tk.Tk):
         self.status_text = "Ready."
         self.blanker = None
 
+        self._update_url = None
         self._build()
         self.after(40, self._tick)
+        if updater.is_packaged():
+            threading.Thread(target=self._check_update, daemon=True).start()
         self.protocol("WM_DELETE_WINDOW", self._close)
 
     # ---------- UI ----------
     def _build(self):
         pad = {"padx": 10, "pady": 6}
+
+        # Update bar (hidden until an update is found)
+        self.update_bar = ttk.Frame(self)
+        self.update_label = ttk.Label(self.update_bar, text="")
+        self.update_label.pack(side="left", padx=10, pady=4)
+        self.update_btn = ttk.Button(self.update_bar, text="Update now",
+                                     command=self._do_update)
+        self.update_btn.pack(side="left")
+        self.update_prog = ttk.Progressbar(self.update_bar, length=160,
+                                           mode="determinate")
 
         inp = ttk.LabelFrame(self, text="1. Input")
         inp.pack(fill="x", **pad)
@@ -139,6 +154,43 @@ class App(tk.Tk):
                                    hold=int(self.hold_v.get()),
                                    score=self.score_v.get(),
                                    grain=self.grain_v.get())
+
+    # ---------- updates ----------
+    def _check_update(self):
+        try:
+            newer, version, url, _ = updater.update_available()
+        except Exception:
+            return  # offline or GitHub unreachable: stay quiet
+        if newer:
+            self._update_url = url
+            self.after(0, lambda: self._show_update(version))
+
+    def _show_update(self, version):
+        self.update_label.config(
+            text=f"Version {version} is available (you have {__version__}).")
+        self.update_bar.pack(fill="x", before=self.winfo_children()[1])
+
+    def _do_update(self):
+        if self.worker and self.worker.is_alive():
+            return messagebox.showinfo(
+                "Face Blanker", "Stop the current job first, then update.")
+        self.update_btn.state(["disabled"])
+        self.update_prog.pack(side="left", padx=8)
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        try:
+            extracted = updater.download(
+                self._update_url,
+                lambda p: self.update_prog.config(value=p))
+            if updater.apply_and_restart(extracted):
+                self.after(0, self._close)  # helper swaps files and relaunches
+            else:
+                raise RuntimeError("couldn't apply the update")
+        except Exception as e:
+            self.after(0, lambda: (
+                self.update_btn.state(["!disabled"]),
+                messagebox.showerror("Face Blanker", f"Update failed: {e}")))
 
     # ---------- run control ----------
     def _start(self):
