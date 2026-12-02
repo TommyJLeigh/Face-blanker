@@ -14,6 +14,9 @@ on:
   push:
     tags: ["v*"]   # a release tag builds both, so the in-app updater has both files
 
+permissions:
+  contents: write   # lets the build publish a GitHub Release
+
 jobs:
   plan:
     runs-on: ubuntu-latest
