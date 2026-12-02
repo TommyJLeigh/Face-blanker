@@ -56,14 +56,21 @@ jobs:
       - name: Download face model
         shell: bash
         run: |
-          curl -L -o face_detection_yunet_2023mar.onnx \
+          curl -fL -o face_detection_yunet_2023mar.onnx \
             https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+          curl -fL -o face_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+          curl -fL -o hand_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
       - name: Build
         shell: bash
         run: |
           pyinstaller --noconfirm --windowed --name FaceBlanker \
             --add-data "face_detection_yunet_2023mar.onnx${{ matrix.sep }}." \
+            --add-data "face_landmarker.task${{ matrix.sep }}." \
+            --add-data "hand_landmarker.task${{ matrix.sep }}." \
             --collect-all pyvirtualcam \
+            --collect-all mediapipe \
             run_app.py
       - name: Zip
         shell: bash

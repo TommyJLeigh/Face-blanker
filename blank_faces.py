@@ -15,7 +15,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input")
     ap.add_argument("output")
-    ap.add_argument("--pad", type=float, default=0.15)
+    ap.add_argument("--effect", choices=["blank", "scratch", "grain", "smear"],
+                    default="blank")
+    ap.add_argument("--intensity", type=float, default=1.0)
+    ap.add_argument("--no-hands", action="store_true",
+                    help="blank the whole face even where fingers cover it")
+    ap.add_argument("--pad", type=float, default=0.06)
     ap.add_argument("--hold", type=int, default=6)
     ap.add_argument("--score", type=float, default=0.6)
     ap.add_argument("--grain", type=float, default=2.0)
@@ -31,7 +36,8 @@ def main():
     total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     tmp = a.output + ".noaudio.mp4"
     out = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"), fps, (W, H))
-    fb = FaceBlanker(a.pad, a.hold, a.score, a.grain)
+    fb = FaceBlanker(a.pad, a.hold, a.score, a.grain, a.effect, a.intensity,
+                     not a.no_hands)
 
     n = 0
     while True:

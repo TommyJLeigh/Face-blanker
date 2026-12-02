@@ -1,185 +1,170 @@
-"""Core face detection, tracking and blanking. Shared by the GUI and the CLI."""
-import os
-import sys
-import urllib.request
-
+"""Per-frame pipeline: find faces -> track -> fill/distort -> frame out."""
 import cv2
 import numpy as np
 
-MODEL_NAME = "face_detection_yunet_2023mar.onnx"
-MODEL_URL = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
-             "face_detection_yunet/" + MODEL_NAME)
+from faceblank import effects
+from faceblank.finder import Finder
 
 
-def find_model():
-    """Locate the YuNet model: bundled with the app, beside the code, or in
-    a per-user cache (downloaded on first use)."""
-    candidates = []
-    if getattr(sys, "_MEIPASS", None):  # PyInstaller bundle
-        candidates.append(os.path.join(sys._MEIPASS, MODEL_NAME))
-    here = os.path.dirname(os.path.abspath(__file__))
-    candidates += [os.path.join(here, MODEL_NAME),
-                   os.path.join(os.path.dirname(here), MODEL_NAME)]
-    cache = os.path.join(os.path.expanduser("~"), ".faceblank")
-    candidates.append(os.path.join(cache, MODEL_NAME))
-    for c in candidates:
-        if os.path.exists(c):
-            return c
-    os.makedirs(cache, exist_ok=True)
-    dest = os.path.join(cache, MODEL_NAME)
-    urllib.request.urlretrieve(MODEL_URL, dest)
-    return dest
-
-
-class Detector:
-    """YuNet (accurate, handles angles) with Haar cascades as a fallback."""
-
-    def __init__(self, score=0.6):
-        self.yunet = None
-        try:
-            self.yunet = cv2.FaceDetectorYN.create(
-                find_model(), "", (320, 320), score_threshold=score)
-        except Exception as e:
-            print(f"YuNet unavailable ({e}); using Haar cascade (less accurate).")
-            self.haar = cv2.CascadeClassifier(
-                cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-            self.haar_profile = cv2.CascadeClassifier(
-                cv2.data.haarcascades + "haarcascade_profileface.xml")
-
-    def set_score(self, score):
-        if self.yunet is not None:
-            self.yunet.setScoreThreshold(score)
-
-    def __call__(self, frame):
-        h, w = frame.shape[:2]
-        if self.yunet is not None:
-            self.yunet.setInputSize((w, h))
-            _, faces = self.yunet.detect(frame)
-            if faces is None:
-                return []
-            return [tuple(map(int, f[:4])) for f in faces]
-        gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-        boxes = list(self.haar.detectMultiScale(gray, 1.1, 5, minSize=(40, 40)))
-        boxes += list(self.haar_profile.detectMultiScale(gray, 1.1, 5,
-                                                         minSize=(40, 40)))
-        return [tuple(map(int, b)) for b in boxes]
-
-
-def iou(a, b):
-    ax, ay, aw, ah = a
-    bx, by, bw, bh = b
-    x1, y1 = max(ax, bx), max(ay, by)
-    x2, y2 = min(ax + aw, bx + bw), min(ay + ah, by + bh)
+def _iou(a, b):
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[0] + a[2], b[0] + b[2]), min(a[1] + a[3], b[1] + b[3])
     inter = max(0, x2 - x1) * max(0, y2 - y1)
-    union = aw * ah + bw * bh - inter
-    return inter / union if union else 0
+    u = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / u if u else 0
+
+
+def _bbox(c):
+    return cv2.boundingRect(c.astype(np.float32))
 
 
 class Tracker:
-    """Keeps faces blanked for a few frames after a missed detection and
-    smooths box movement so the blank doesn't jitter."""
+    """Smooths outlines between frames and keeps a face covered for a few
+    frames after the detector loses it."""
 
-    def __init__(self, hold=6, smooth=0.6):
-        self.tracks = []
-        self.hold, self.smooth = hold, smooth
+    def __init__(self, hold=6, smooth=0.45):
+        self.tracks, self.hold, self.smooth = [], hold, smooth
+        self._next = 0
 
-    def update(self, detections):
+    def update(self, contours):
         used = set()
         for t in self.tracks:
-            best, best_i = 0.15, None
-            for i, d in enumerate(detections):
+            tb = _bbox(t["contour"])
+            best, bi = 0.15, None
+            for i, c in enumerate(contours):
                 if i in used:
                     continue
-                s = iou(tuple(t["box"]), d)
+                s = _iou(tb, _bbox(c))
                 if s > best:
-                    best, best_i = s, i
-            if best_i is None:
+                    best, bi = s, i
+            if bi is None:
                 t["missed"] += 1
             else:
-                used.add(best_i)
-                new = np.array(detections[best_i], dtype=float)
-                t["box"] = self.smooth * t["box"] + (1 - self.smooth) * new
+                used.add(bi)
+                c = contours[bi]
+                if c.shape == t["contour"].shape:
+                    t["contour"] = self.smooth * t["contour"] + \
+                        (1 - self.smooth) * c
+                else:
+                    t["contour"] = c
                 t["missed"] = 0
-        for i, d in enumerate(detections):
+        for i, c in enumerate(contours):
             if i not in used:
-                self.tracks.append({"box": np.array(d, dtype=float),
-                                    "missed": 0, "color": None})
+                self.tracks.append({"contour": c.copy(), "missed": 0,
+                                    "color": None, "id": self._next})
+                self._next += 1
         self.tracks = [t for t in self.tracks if t["missed"] <= self.hold]
         return self.tracks
 
 
-def skin_colour(frame, box):
-    """Median colour of the cheek/forehead area, favouring skin-like pixels."""
-    x, y, w, h = [int(v) for v in box]
-    H, W = frame.shape[:2]
-    x1, x2 = max(0, x + int(w * 0.2)), min(W, x + int(w * 0.8))
-    y1, y2 = max(0, y + int(h * 0.15)), min(H, y + int(h * 0.85))
-    roi = frame[y1:y2, x1:x2]
-    if roi.size == 0:
-        return np.array([150, 170, 200], dtype=float)
-    ycrcb = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
-    skin = cv2.inRange(ycrcb, (0, 133, 77), (255, 173, 127)) > 0
-    pixels = roi[skin] if skin.sum() > 50 else roi.reshape(-1, 3)
-    return np.median(pixels, axis=0)
-
-
-def blank_face(frame, track, pad=0.15, grain=2.0):
-    H, W = frame.shape[:2]
-    x, y, w, h = track["box"]
-    cx = x + w / 2
-    top = y - h * 0.18 * (1 + pad)
-    bottom = y + h * (1 + pad * 0.5)
-    left = cx - w / 2 * (1 + pad)
-    right = cx + w / 2 * (1 + pad)
-    cy = (top + bottom) / 2
-    axes = (max(1, int((right - left) / 2)), max(1, int((bottom - top) / 2)))
-
-    col = skin_colour(frame, track["box"])
-    track["color"] = col if track["color"] is None else \
-        0.9 * track["color"] + 0.1 * col
-    col = track["color"]
-
-    x0, y0 = max(0, int(left) - 5), max(0, int(top) - 5)
-    x1, y1 = min(W, int(right) + 5), min(H, int(bottom) + 5)
-    if x1 <= x0 or y1 <= y0:
-        return
-    gh, gw = y1 - y0, x1 - x0
-
-    mask = np.zeros((gh, gw), np.uint8)
-    cv2.ellipse(mask, (int(cx) - x0, int(cy) - y0), axes, 0, 0, 360, 255, -1)
-
-    ramp = np.linspace(6, -12, gh, dtype=np.float32)[:, None, None]
-    fill = np.clip(col[None, None, :] + ramp, 0, 255).repeat(gw, axis=1)
-    if grain > 0:
-        fill = fill + np.random.normal(0, grain, fill.shape)
-    fill = np.clip(fill, 0, 255).astype(np.uint8)
-
-    k = max(3, (min(gw, gh) // 12) | 1)
-    m = cv2.GaussianBlur(mask, (k, k), 0).astype(np.float32)[:, :, None] / 255.0
-
-    region = frame[y0:y1, x0:x1].astype(np.float32)
-    frame[y0:y1, x0:x1] = (fill * m + region * (1 - m)).astype(np.uint8)
+def skin_field(roi, core, w, track):
+    """Smooth colour field matched to the face's own lighting: the skin pixels
+    (minus eyes, brows, lips, shadows) blurred across the whole face."""
+    m = core > 0.5
+    if m.sum() < 30:
+        return np.full(roi.shape, 160, np.float32)
+    lum = roi.mean(2)
+    med_l = np.median(lum[m])
+    mad = np.median(np.abs(lum[m] - med_l)) + 1.0
+    keep = m & (np.abs(lum - med_l) < 2.2 * mad + 6)
+    if keep.sum() < 30:
+        keep = m
+    med = np.median(roi[keep], axis=0)
+    track["color"] = med if track["color"] is None else \
+        0.9 * track["color"] + 0.1 * med
+    # The field is very smooth, so compute it at low resolution (fast).
+    H, W = keep.shape
+    f = min(1.0, 64.0 / max(w, 1))
+    sw, sh = max(2, int(W * f)), max(2, int(H * f))
+    kf = cv2.resize(keep.astype(np.float32), (sw, sh),
+                    interpolation=cv2.INTER_AREA)
+    sr = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA)
+    sigma = max(2.0, 0.22 * w * f)
+    num = cv2.GaussianBlur(sr * kf[:, :, None], (0, 0), sigma)
+    den = cv2.GaussianBlur(kf, (0, 0), sigma)[:, :, None]
+    field = np.where(den > 0.03, num / np.maximum(den, 1e-3), med)
+    field = cv2.resize(field.astype(np.float32), (W, H),
+                       interpolation=cv2.INTER_LINEAR)
+    return (0.75 * field + 0.25 * track["color"]).astype(np.float32)
 
 
 class FaceBlanker:
-    """Stateful per-frame processor: frame in, blanked frame out."""
+    """Frame in, anonymised frame out."""
 
-    def __init__(self, pad=0.15, hold=6, score=0.6, grain=2.0):
+    def __init__(self, pad=0.06, hold=6, score=0.6, grain=2.0,
+                 effect="blank", intensity=1.0, hands=True):
         self.pad, self.grain = pad, grain
-        self.detector = Detector(score)
+        self.effect, self.intensity, self.hands = effect, intensity, hands
+        self.finder = Finder(score, use_hands=True)
         self.tracker = Tracker(hold)
+        self.t = 0
 
-    def configure(self, pad=None, hold=None, score=None, grain=None):
+    @property
+    def mode(self):
+        return self.finder.mode
+
+    def configure(self, pad=None, hold=None, score=None, grain=None,
+                  effect=None, intensity=None, hands=None):
         if pad is not None:
             self.pad = pad
         if hold is not None:
             self.tracker.hold = hold
         if score is not None:
-            self.detector.set_score(score)
+            self.finder.set_score(score)
         if grain is not None:
             self.grain = grain
+        if effect is not None:
+            self.effect = effect
+        if intensity is not None:
+            self.intensity = intensity
+        if hands is not None:
+            self.hands = hands
 
     def process(self, frame):
-        for t in self.tracker.update(self.detector(frame)):
-            blank_face(frame, t, self.pad, self.grain)
+        self.t += 1
+        contours, hand_mask = self.finder.find(frame)
+        if not self.hands:
+            hand_mask = None
+        for tr in self.tracker.update(contours):
+            self._render(frame, tr, hand_mask)
         return frame
+
+    def _render(self, frame, tr, hand_mask):
+        H, W = frame.shape[:2]
+        c = tr["contour"]
+        centre = c.mean(0)
+        c = centre + (c - centre) * (1 + self.pad)
+        x, y, w, h = cv2.boundingRect(c.astype(np.float32))
+        if w < 4 or h < 4:
+            return
+        eff = self.effect if self.effect in effects.EFFECTS else "blank"
+        mg = effects.MARGIN[eff] * (max(1.0, self.intensity)
+                                    if eff == "smear" else 1.0)
+        mx, my = int(mg * w), int(mg * w)
+        x0, y0 = max(0, x - mx), max(0, y - my)
+        x1, y1 = min(W, x + w + mx), min(H, y + h + my)
+        if x1 <= x0 or y1 <= y0:
+            return
+
+        gh, gw = y1 - y0, x1 - x0
+        local = (c - [x0, y0]).astype(np.float32)
+        mask = np.zeros((gh, gw), np.uint8)
+        cv2.fillConvexPoly(mask, cv2.convexHull(local).astype(np.int32), 255)
+        k = max(3, int(0.035 * w)) | 1
+        m = cv2.GaussianBlur(mask, (k, k), 0).astype(np.float32) / 255.0
+        core = mask.astype(np.float32) / 255.0
+
+        if hand_mask is not None:  # keep fingers/hands in front of the blank
+            hm = hand_mask[y0:y1, x0:x1]
+            m = m * (1 - hm)
+            core = core * (1 - (hm > 0.3))
+
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+        field = skin_field(roi, core, w, tr)
+        ctx = {"w": w, "t": self.t, "intensity": self.intensity,
+               "grain": self.grain,
+               # scratches/grain re-roll every other frame, per face
+               "rng": np.random.default_rng(
+                   (self.t // 2) * 1009 + tr["id"] * 7919)}
+        out = effects.EFFECTS[eff](roi, m, field, ctx)
+        frame[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)

@@ -1,7 +1,19 @@
 # Face Blanker
 
-Replaces every face in a video with a smooth, skin-toned blank (not a blur).
-Runs entirely on your own computer; nothing is uploaded.
+Anonymises faces in video. The default replaces each face with a smooth,
+skin-toned blank that follows the real face outline (not a blur). Runs
+entirely on your own computer; nothing is uploaded.
+
+## Effects
+- **Blank face** - smooth skin-toned fill matched to the face's own lighting.
+- **Scratched out** - looks scratched off the plate; the scratches keep shifting.
+- **Extreme grain** - absurd-ISO noise over the face, fading out around it.
+- **Massive smear** - the face dragged into long streaks.
+
+Every effect first replaces the face with a smooth fill, so none of the original
+face survives underneath. "Effect strength" scales scratch density, grain and
+smear length. With **Keep fingers/hands in front** on, hands over the face are
+left visible and only the face around them is covered.
 
 ## Use the app
 1. Download the zip for your system from **Releases** (or from the latest
@@ -18,6 +30,9 @@ Notes
   start its virtual camera once (Windows/macOS).
 - Keeping the original audio when saving a file needs `ffmpeg` on your PATH.
   Without it the saved video is silent.
+- Hand cut-out relies on hand detection. If a hand is missed, that part of the
+  face is simply covered (the safe failure). Turn the option off to cover the
+  whole face regardless.
 - The face detector can miss faces (strong turns, masks, blur, low light).
   Lower the sensitivity slider and raise "Hold frames" for stricter coverage,
   and always review the result before publishing.

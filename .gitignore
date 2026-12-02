@@ -4,3 +4,4 @@ dist/
 *.spec
 *.onnx
 *.noaudio.mp4
+*.task

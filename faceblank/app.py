@@ -17,6 +17,10 @@ from faceblank import updater
 from faceblank.core import FaceBlanker
 from faceblank.version import __version__
 
+EFFECT_KEYS = {"Blank face": "blank", "Scratched out": "scratch",
+               "Extreme grain": "grain", "Massive smear": "smear"}
+EFFECT_NAMES = list(EFFECT_KEYS)
+
 try:
     import pyvirtualcam
 except Exception:  # optional
@@ -27,7 +31,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Face Blanker {__version__}")
-        self.minsize(760, 640)
+        self.minsize(780, 760)
 
         self.worker = None
         self.stop_flag = threading.Event()
@@ -94,23 +98,38 @@ class App(tk.Tk):
         if pyvirtualcam is None:
             self.vc_radio.state(["disabled"])
 
-        tune = ttk.LabelFrame(self, text="3. Tuning")
+        tune = ttk.LabelFrame(self, text="3. Look and tuning")
         tune.pack(fill="x", **pad)
-        self.pad_v = tk.DoubleVar(value=0.15)
+        self.pad_v = tk.DoubleVar(value=0.06)
         self.hold_v = tk.IntVar(value=6)
         self.score_v = tk.DoubleVar(value=0.6)
         self.grain_v = tk.DoubleVar(value=2.0)
-        rows = [("Coverage (padding)", self.pad_v, 0.0, 0.6),
+        self.int_v = tk.DoubleVar(value=1.0)
+        self.hands_v = tk.BooleanVar(value=True)
+        self.effect_v = tk.StringVar(value=EFFECT_NAMES[0])
+
+        look = ttk.Frame(tune)
+        look.grid(row=0, column=0, columnspan=2, sticky="w", padx=6, pady=4)
+        ttk.Label(look, text="Effect:").pack(side="left")
+        box = ttk.Combobox(look, textvariable=self.effect_v, state="readonly",
+                           values=EFFECT_NAMES, width=18)
+        box.pack(side="left", padx=6)
+        box.bind("<<ComboboxSelected>>", lambda e: self._apply_tuning())
+        ttk.Checkbutton(look, text="Keep fingers/hands in front",
+                        variable=self.hands_v,
+                        command=self._apply_tuning).pack(side="left", padx=12)
+        rows = [("Effect strength", self.int_v, 0.3, 2.5),
+                ("Coverage (grow outline)", self.pad_v, 0.0, 0.4),
                 ("Hold frames after a miss", self.hold_v, 0, 30),
                 ("Detector sensitivity (lower = catches more)", self.score_v,
                  0.2, 0.95),
                 ("Grain", self.grain_v, 0.0, 8.0)]
         for i, (label, var, lo, hi) in enumerate(rows):
-            ttk.Label(tune, text=label).grid(row=i, column=0, sticky="w",
-                                             padx=6)
+            ttk.Label(tune, text=label).grid(row=i + 1, column=0,
+                                             sticky="w", padx=6)
             ttk.Scale(tune, from_=lo, to=hi, variable=var, length=300,
                       command=lambda _=None: self._apply_tuning()).grid(
-                row=i, column=1, padx=6, pady=2)
+                row=i + 1, column=1, padx=6, pady=2)
         tune.columnconfigure(1, weight=1)
 
         ctl = ttk.Frame(self)
@@ -153,7 +172,10 @@ class App(tk.Tk):
             self.blanker.configure(pad=self.pad_v.get(),
                                    hold=int(self.hold_v.get()),
                                    score=self.score_v.get(),
-                                   grain=self.grain_v.get())
+                                   grain=self.grain_v.get(),
+                                   effect=EFFECT_KEYS[self.effect_v.get()],
+                                   intensity=self.int_v.get(),
+                                   hands=self.hands_v.get())
 
     # ---------- updates ----------
     def _check_update(self):
@@ -248,8 +270,10 @@ class App(tk.Tk):
         total = 0 if live else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         self.status_text = "Loading face detector..."
-        self.blanker = FaceBlanker(self.pad_v.get(), int(self.hold_v.get()),
-                                   self.score_v.get(), self.grain_v.get())
+        self.blanker = FaceBlanker(
+            self.pad_v.get(), int(self.hold_v.get()), self.score_v.get(),
+            self.grain_v.get(), EFFECT_KEYS[self.effect_v.get()],
+            self.int_v.get(), self.hands_v.get())
 
         writer = vcam = None
         tmp = None
@@ -265,7 +289,10 @@ class App(tk.Tk):
                                      fps, (W, H))
 
         n = 0
-        self.status_text = "Running..."
+        self.status_text = ("Running (exact face outline)"
+                            if self.blanker.mode == "precise" else
+                            "Running (basic face shape - outline model "
+                            "unavailable)")
         while not self.stop_flag.is_set():
             ok, frame = cap.read()
             if not ok:
