@@ -4,10 +4,14 @@ Pick an input (video file or camera), pick an output (video file or virtual
 camera), press Start. Faces are replaced with a smooth skin-toned blank.
 """
 import base64
+import logging
 import os
 import shutil
 import subprocess
+import sys
 import threading
+import time
+import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -253,27 +257,61 @@ class App(tk.Tk):
         try:
             self._process()
         except Exception as e:  # show errors instead of dying silently
-            self.status_text = f"Error: {e}"
+            logging.getLogger("faceblank").error(traceback.format_exc())
+            self.status_text = f"Error: {e} (details in ~/.faceblank/log.txt)"
         finally:
             self.after(0, lambda: self._finish(self.status_text))
+
+    def _open_capture(self, src, live):
+        """Open the input. For cameras, wait for the first real frame (the
+        camera can need a moment, especially after models finished loading)
+        and fall back to the DirectShow backend on Windows."""
+        backends = [None]
+        if live and sys.platform == "win32":
+            backends = [None, cv2.CAP_DSHOW]
+        for be in backends:
+            cap = cv2.VideoCapture(src) if be is None else \
+                cv2.VideoCapture(src, be)
+            if not cap.isOpened():
+                cap.release()
+                continue
+            if not live:
+                return cap, None
+            for _ in range(80):  # up to ~4 s
+                ok, frame = cap.read()
+                if ok:
+                    return cap, frame
+                time.sleep(0.05)
+            cap.release()
+        return None, None
 
     def _process(self):
         live = self.in_mode.get() == "camera"
         src = int(self.cam_idx.get()) if live else self.in_path.get()
-        cap = cv2.VideoCapture(src)
-        if not cap.isOpened():
-            self.status_text = "Error: can't open the input."
-            return
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30
-        W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        total = 0 if live else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-        self.status_text = "Loading face detector..."
+        # Load the models first so the camera isn't left idle while they load.
+        self.status_text = "Loading face models (first start takes a moment)..."
         self.blanker = FaceBlanker(
             self.pad_v.get(), int(self.hold_v.get()), self.score_v.get(),
             self.grain_v.get(), EFFECT_KEYS[self.effect_v.get()],
             self.int_v.get(), self.hands_v.get())
+
+        self.status_text = "Opening the input..."
+        cap, first = self._open_capture(src, live)
+        if cap is None:
+            self.status_text = (
+                "Error: no picture from the camera. Close other apps using "
+                "it (including any older Face Blanker window) or try "
+                "another camera number." if live else
+                "Error: can't open that video file.")
+            return
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30
+        if first is not None:
+            H, W = first.shape[:2]
+        else:
+            W = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            H = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        total = 0 if live else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         writer = vcam = None
         tmp = None
@@ -289,14 +327,25 @@ class App(tk.Tk):
                                      fps, (W, H))
 
         n = 0
-        self.status_text = ("Running (exact face outline)"
-                            if self.blanker.mode == "precise" else
-                            "Running (basic face shape - outline model "
-                            "unavailable)")
+        mode = ("exact face outline" if self.blanker.mode == "precise"
+                else "basic face shape - outline model unavailable")
+        hands = ("hands detected" if self.blanker.finder.hand_lm is not None
+                 else "hand model unavailable")
+        self.status_text = f"Running ({mode}; {hands})"
+        pending, fails = first, 0
         while not self.stop_flag.is_set():
-            ok, frame = cap.read()
+            if pending is not None:
+                ok, frame, pending = True, pending, None
+            else:
+                ok, frame = cap.read()
             if not ok:
+                fails += 1
+                # a live camera can drop a frame; a file ends for real
+                if live and fails < 40:
+                    time.sleep(0.05)
+                    continue
                 break
+            fails = 0
             frame = self.blanker.process(frame)
             if vcam:
                 vcam.send(frame)
@@ -313,6 +362,11 @@ class App(tk.Tk):
         if vcam:
             vcam.close()
 
+        if n == 0:
+            if tmp and os.path.exists(tmp):
+                os.remove(tmp)
+            self.status_text = "Error: the input gave no frames."
+            return
         if tmp:
             done = self._mux_audio(tmp, self.in_path.get() if not live else None)
             self.status_text = ("Saved: " if done else "Saved (no audio): ") + \
@@ -354,6 +408,14 @@ class App(tk.Tk):
 
 
 def main():
+    d = os.path.join(os.path.expanduser("~"), ".faceblank")
+    try:
+        os.makedirs(d, exist_ok=True)
+        logging.basicConfig(filename=os.path.join(d, "log.txt"),
+                            level=logging.INFO,
+                            format="%(asctime)s %(levelname)s %(message)s")
+    except Exception:
+        pass
     App().mainloop()
 
 

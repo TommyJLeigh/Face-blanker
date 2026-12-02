@@ -10,8 +10,12 @@ import os
 import sys
 import urllib.request
 
+import logging
+
 import cv2
 import numpy as np
+
+log = logging.getLogger("faceblank")
 
 MODELS = {
     "face_detection_yunet_2023mar.onnx":
@@ -54,6 +58,7 @@ def find_asset(name):
         return dest
     except Exception as e:
         print(f"Could not get {name}: {e}")
+        log.warning("Could not get %s: %s", name, e)
         return None
 
 
@@ -117,6 +122,7 @@ class Finder:
                         min_tracking_confidence=0.4))
         except Exception as e:
             print(f"MediaPipe unavailable ({e}); using basic face shapes.")
+            log.warning("MediaPipe unavailable: %s", e)
             self.face_lm = self.hand_lm = None
 
     def set_score(self, score):
@@ -178,6 +184,7 @@ class Finder:
                     hand_mask = self._hands(hres.hand_landmarks, H, W)
             except Exception as e:
                 print(f"landmarker error, using detector only: {e}")
+                log.warning("landmarker error: %s", e)
 
         # Safety net: any detected face with no outline gets an ellipse.
         have = [self._bbox(c) for c in contours]
