@@ -81,6 +81,24 @@ jobs:
             https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
           curl -fL -o hand_landmarker.task \
             https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+      - name: Bundle virtual camera (Windows)
+        shell: bash
+        run: |
+          mkdir -p vcam
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            git clone --depth 1 https://github.com/schellingb/UnityCapture uc
+            echo "Unity Capture commit: $(git -C uc rev-parse HEAD)"
+            cp -r uc/Install/. vcam/
+            cp uc/LICENSE* vcam/ 2>/dev/null || true
+            cat > vcam/NOTICE.txt <<'NOTICE'
+          The virtual camera in this folder is "Unity Capture",
+          https://github.com/schellingb/UnityCapture. Its DirectShow filter
+          is available under the MIT license.
+          NOTICE
+            test -f vcam/Install.bat || { echo "Install.bat missing"; exit 1; }
+          else
+            echo "not used on macOS" > vcam/README.txt
+          fi
       - name: Build
         shell: bash
         run: |
@@ -88,6 +106,7 @@ jobs:
             --add-data "face_detection_yunet_2023mar.onnx${{ matrix.sep }}." \
             --add-data "face_landmarker.task${{ matrix.sep }}." \
             --add-data "hand_landmarker.task${{ matrix.sep }}." \
+            --add-data "vcam${{ matrix.sep }}vcam" \
             --collect-all pyvirtualcam \
             --collect-all mediapipe \
             run_app.py

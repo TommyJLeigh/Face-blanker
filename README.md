@@ -39,6 +39,36 @@ Notes
   Lower the sensitivity slider and raise "Hold frames" for stricter coverage,
   and always review the result before publishing.
 
+## Using it in Google Meet, Zoom, Teams (virtual camera, no OBS)
+A meeting app can only show a picture that comes from a camera device, so
+Face Blanker acts as one. It cannot reach into a meeting app and swap the
+picture; you choose its camera once in that app.
+
+One-time setup (Windows):
+1. Open Face Blanker, choose **Virtual camera** as the output, and press
+   **Set up virtual camera (one-time)**. Windows asks for administrator
+   approval, because adding a camera device needs it. Let the black window
+   finish (press a key if asked).
+2. Restart your browser or meeting app.
+
+Each time:
+1. Start Face Blanker first: input **Camera**, output **Virtual camera**,
+   press **Start**.
+2. In Meet/Zoom/Teams, open camera settings and pick **Unity Video Capture**.
+   The meeting app now shows the blanked picture. It remembers the choice.
+
+Notes
+- Only one program can use your real camera at a time. If a meeting app is
+  already holding it, close the camera there (or leave the call and rejoin)
+  before pressing Start.
+- Stopping Face Blanker makes the virtual camera go blank/idle in the meeting.
+- **Remove it** in the app (or `Uninstall.bat` in `~/.faceblank/vcam`) takes the
+  virtual camera back out of Windows.
+- If you already use OBS, its virtual camera works too and no setup is needed.
+- The virtual camera is the open-source "Unity Capture" DirectShow filter
+  (MIT licence), bundled in the Windows build. macOS has no built-in
+  equivalent here; use OBS's virtual camera there.
+
 ## Online switch and updates
 The **Online** tick-box at the top of the window is **off by default**. While
 it is off the app never touches the internet: no update checks, no downloads.

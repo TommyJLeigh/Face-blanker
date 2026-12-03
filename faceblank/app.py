@@ -18,7 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import cv2
 
-from faceblank import netgate, updater
+from faceblank import netgate, updater, vcam as vcamlib
 from faceblank.core import FaceBlanker
 from faceblank.version import __version__
 
@@ -26,10 +26,7 @@ EFFECT_KEYS = {"Blank face": "blank", "Scratched out": "scratch",
                "Extreme grain": "grain", "Massive smear": "smear"}
 EFFECT_NAMES = list(EFFECT_KEYS)
 
-try:
-    import pyvirtualcam
-except Exception:  # optional
-    pyvirtualcam = None
+pyvirtualcam = vcamlib.pyvirtualcam
 
 
 class App(tk.Tk):
@@ -115,6 +112,17 @@ class App(tk.Tk):
         self.vc_radio = ttk.Radiobutton(out, text=vc_text,
                                         variable=self.out_mode, value="vcam")
         self.vc_radio.grid(row=1, column=0, columnspan=3, sticky="w", padx=6)
+        if vcamlib.can_install():
+            vb = ttk.Frame(out)
+            vb.grid(row=2, column=0, columnspan=3, sticky="w", padx=24, pady=2)
+            ttk.Button(vb, text="Set up virtual camera (one-time)",
+                       command=self._setup_vcam).pack(side="left")
+            ttk.Button(vb, text="Remove it",
+                       command=self._remove_vcam).pack(side="left", padx=6)
+        self.vc_hint = ttk.Label(
+            out, text="In Meet/Zoom/Teams, choose the virtual camera as your "
+                      "camera. Start Face Blanker first.")
+        self.vc_hint.grid(row=3, column=0, columnspan=3, sticky="w", padx=24)
         if pyvirtualcam is None:
             self.vc_radio.state(["disabled"])
 
@@ -278,6 +286,28 @@ class App(tk.Tk):
                 self.update_btn.state(["!disabled"]),
                 messagebox.showerror("Face Blanker", f"Update failed: {e}")))
 
+    # ---------- virtual camera setup ----------
+    def _setup_vcam(self):
+        try:
+            vcamlib.install()
+        except Exception as e:
+            return messagebox.showerror("Face Blanker", str(e))
+        messagebox.showinfo(
+            "Face Blanker",
+            "Approve the Windows prompt and let the black window finish "
+            "(press a key if it asks).\n\nThen restart your browser or "
+            "meeting app, press Start here, and pick 'Unity Video Capture' "
+            "as the camera.")
+
+    def _remove_vcam(self):
+        if not messagebox.askyesno("Face Blanker",
+                                   "Remove the virtual camera from Windows?"):
+            return
+        try:
+            vcamlib.uninstall()
+        except Exception as e:
+            messagebox.showerror("Face Blanker", str(e))
+
     # ---------- run control ----------
     def _start(self):
         if self.in_mode.get() == "file" and not os.path.exists(
@@ -374,13 +404,19 @@ class App(tk.Tk):
         total = 0 if live else int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
         writer = vcam = None
+        swap_rgb = False
         tmp = None
         if self.out_mode.get() == "vcam":
             if pyvirtualcam is None:
                 self.status_text = "Error: virtual camera not available."
                 return
-            vcam = pyvirtualcam.Camera(width=W, height=H, fps=fps,
-                                       fmt=pyvirtualcam.PixelFormat.BGR)
+            try:
+                vcam, swap_rgb = vcamlib.open_camera(W, H, fps)
+            except vcamlib.NoVirtualCamera as e:
+                cap.release()
+                logging.getLogger("faceblank").warning("vcam: %s", e)
+                self.status_text = "Error: " + vcamlib.friendly_error(e)
+                return
         else:
             tmp = self.out_path.get() + ".noaudio.mp4"
             writer = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"),
@@ -392,6 +428,9 @@ class App(tk.Tk):
         hands = ("hands detected" if self.blanker.finder.hand_lm is not None
                  else "hand model unavailable")
         self.status_text = f"Running ({mode}; {hands})"
+        if vcam:
+            name = getattr(vcam, "device", None) or "the virtual camera"
+            self.status_text += f" - pick '{name}' as the camera in your meeting app"
         pending, fails = first, 0
         while not self.stop_flag.is_set():
             if pending is not None:
@@ -408,7 +447,8 @@ class App(tk.Tk):
             fails = 0
             frame = self.blanker.process(frame)
             if vcam:
-                vcam.send(frame)
+                vcam.send(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                          if swap_rgb else frame)
                 vcam.sleep_until_next_frame()
             else:
                 writer.write(frame)
