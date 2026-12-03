@@ -26,6 +26,8 @@ left visible and only the face around them is covered.
 Notes
 - macOS may warn about an unidentified developer the first time: right-click
   the app -> Open.
+- From source, the face/hand models download once on first use, which needs
+  Online (or `--offline` off for the command line). Packaged apps include them.
 - Virtual camera output needs a virtual camera driver: install OBS Studio and
   start its virtual camera once (Windows/macOS).
 - Keeping the original audio when saving a file needs `ffmpeg` on your PATH.
@@ -37,25 +39,36 @@ Notes
   Lower the sensitivity slider and raise "Hold frames" for stricter coverage,
   and always review the result before publishing.
 
+## Online switch and updates
+The **Online** tick-box at the top of the window is **off by default**. While
+it is off the app never touches the internet: no update checks, no downloads.
+You update by downloading the new zip from GitHub yourself. Your choice is
+remembered between launches.
+
+Turn it **on** and the app checks GitHub Releases when it opens (and whenever
+you press **Check for updates**). If a newer version exists a bar appears:
+- **Update now** downloads it, swaps the files in place and restarts.
+- **Open download page** opens the Releases page in your browser instead.
+
+Requirements: the repository must be **public** (a private repo's releases are
+invisible to the app), and the app should live somewhere you own, such as
+Documents or Desktop, not Program Files. The face and hand models are built
+into the app, so blanking works fully offline either way.
+
 ## Build the app
-On GitHub: **Actions** -> **Build apps** -> **Run workflow**, then choose
-**Windows**, **macOS** or **Both**. The finished zip appears on that run under
-Artifacts.
+On GitHub: **Actions** -> **Build apps** -> **Run workflow**.
+- **Test build:** choose **Windows**, **macOS** or **Both**, leave
+  *release_version* empty. The zip appears on that run under Artifacts.
+- **Publish an update:** type a version in *release_version* (for example
+  `0.3.1`). It builds Windows and macOS, creates the `v0.3.1` tag and a
+  Release, and attaches both zips. Apps with Online on will offer it.
+  Always use **Run workflow**, never "Re-run jobs" (that rebuilds old code).
 
-To publish an update that installed apps can pick up themselves, push a tag
-(`git tag v0.1.1 && git push --tags`). A tag always builds both and attaches
-them to a Release.
-
-## Updates
-The packaged app checks GitHub Releases on startup. If a newer version exists
-it shows an **Update now** bar; clicking it downloads the update, swaps the
-files in place and restarts. The repo must be public for this check to work.
-Installing into a protected folder (e.g. Program Files) may block the swap;
-keep the app somewhere you own, like Documents or Desktop.
+(Pushing a `v*` git tag does the same as a release build.)
 
 ## Run from source
 ```
 pip install -r requirements.txt
 python run_app.py                        # app
-python blank_faces.py in.mp4 out.mp4     # command line
+python blank_faces.py in.mp4 out.mp4     # command line (add --offline to forbid downloads)
 ```

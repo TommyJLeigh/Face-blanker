@@ -15,10 +15,12 @@ import tempfile
 import urllib.request
 import zipfile
 
+from faceblank import netgate
 from faceblank.version import __version__
 
 REPO = "TommyJLeigh/Face-blanker"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
 ASSETS = {"Windows": "FaceBlanker-Windows.zip", "Darwin": "FaceBlanker-macOS.zip"}
 
 
@@ -39,6 +41,7 @@ def is_newer(latest, current):
 
 def check_latest():
     """Return (version, download_url, notes) for the newest release, or raise."""
+    netgate.require()
     req = urllib.request.Request(API, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": "FaceBlanker-updater"})
@@ -59,6 +62,7 @@ def update_available():
 
 
 def download(url, progress=None):
+    netgate.require()
     dest_dir = tempfile.mkdtemp(prefix="faceblank-update-")
     zpath = os.path.join(dest_dir, "update.zip")
     req = urllib.request.Request(url, headers={"User-Agent": "FaceBlanker-updater"})

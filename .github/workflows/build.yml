@@ -11,6 +11,11 @@ on:
           - macOS
           - Both
         default: Windows
+      release_version:
+        description: "Publish a Release with this version, e.g. 0.3.0 (leave empty for a test build only). Builds both Windows and macOS."
+        type: string
+        required: false
+        default: ""
   push:
     tags: ["v*"]   # a release tag builds both, so the in-app updater has both files
 
@@ -22,12 +27,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
+      tag: ${{ steps.pick.outputs.tag }}
     steps:
       - id: pick
         shell: bash
         env:
           CHOICE: ${{ github.event.inputs.platform || 'Both' }}
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REL: ${{ github.event.inputs.release_version }}
         run: |
+          TAG=""
+          if [ "$EVENT" = "push" ]; then TAG="$REF_NAME"
+          elif [ -n "$REL" ]; then TAG="v${REL#v}"; fi
+          if [ -n "$TAG" ]; then CHOICE="Both"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           WIN='{"os":"windows-latest","name":"FaceBlanker-Windows","sep":";"}'
           MAC='{"os":"macos-latest","name":"FaceBlanker-macOS","sep":":"}'
           case "$CHOICE" in
@@ -52,10 +66,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
-      - name: Stamp version from tag
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Stamp version
+        if: needs.plan.outputs.tag != ''
         shell: bash
-        run: echo "__version__ = \"${GITHUB_REF_NAME#v}\"" > faceblank/version.py
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: echo "__version__ = \"${TAG#v}\"" > faceblank/version.py
       - name: Download face model
         shell: bash
         run: |
@@ -89,7 +105,10 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}.zip
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: needs.plan.outputs.tag != ''
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
           files: ${{ matrix.name }}.zip

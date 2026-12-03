@@ -8,6 +8,7 @@ import sys
 
 import cv2
 
+from faceblank import netgate
 from faceblank.core import FaceBlanker
 
 
@@ -24,8 +25,11 @@ def main():
     ap.add_argument("--hold", type=int, default=6)
     ap.add_argument("--score", type=float, default=0.6)
     ap.add_argument("--grain", type=float, default=2.0)
+    ap.add_argument("--offline", action="store_true",
+                    help="never use the internet (model files must already exist)")
     ap.add_argument("--preview", action="store_true")
     a = ap.parse_args()
+    netgate.set_allowed(not a.offline)  # only to fetch missing models
 
     cap = cv2.VideoCapture(a.input)
     if not cap.isOpened():

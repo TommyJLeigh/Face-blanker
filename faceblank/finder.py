@@ -15,6 +15,8 @@ import logging
 import cv2
 import numpy as np
 
+from faceblank import netgate
+
 log = logging.getLogger("faceblank")
 
 MODELS = {
@@ -52,6 +54,7 @@ def find_asset(name):
         if os.path.exists(c):
             return c
     try:
+        netgate.require()   # no internet unless the user turned Online on
         os.makedirs(cache, exist_ok=True)
         dest = os.path.join(cache, name)
         urllib.request.urlretrieve(MODELS[name], dest)

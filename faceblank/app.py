@@ -13,11 +13,12 @@ import threading
 import time
 import traceback
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 import cv2
 
-from faceblank import updater
+from faceblank import netgate, updater
 from faceblank.core import FaceBlanker
 from faceblank.version import __version__
 
@@ -35,7 +36,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"Face Blanker {__version__}")
-        self.minsize(780, 760)
+        self.minsize(780, 790)
 
         self.worker = None
         self.stop_flag = threading.Event()
@@ -46,13 +47,24 @@ class App(tk.Tk):
         self._update_url = None
         self._build()
         self.after(40, self._tick)
-        if updater.is_packaged():
-            threading.Thread(target=self._check_update, daemon=True).start()
+        self._apply_online(startup=True)
         self.protocol("WM_DELETE_WINDOW", self._close)
 
     # ---------- UI ----------
     def _build(self):
         pad = {"padx": 10, "pady": 6}
+
+        # Online switch (OFF by default: the app never connects unless on)
+        self.top = ttk.Frame(self)
+        self.top.pack(fill="x", padx=10, pady=(8, 0))
+        self.online_v = tk.BooleanVar(value=netgate.load_online())
+        ttk.Checkbutton(self.top, text="Online", variable=self.online_v,
+                        command=self._apply_online).pack(side="left")
+        self.check_btn = ttk.Button(self.top, text="Check for updates",
+                                    command=self._manual_check)
+        self.check_btn.pack(side="left", padx=10)
+        self.online_note = ttk.Label(self.top, text="")
+        self.online_note.pack(side="left")
 
         # Update bar (hidden until an update is found)
         self.update_bar = ttk.Frame(self)
@@ -61,6 +73,10 @@ class App(tk.Tk):
         self.update_btn = ttk.Button(self.update_bar, text="Update now",
                                      command=self._do_update)
         self.update_btn.pack(side="left")
+        self.page_btn = ttk.Button(self.update_bar, text="Open download page",
+                                   command=lambda: webbrowser.open(
+                                       updater.RELEASES_PAGE))
+        self.page_btn.pack(side="left", padx=6)
         self.update_prog = ttk.Progressbar(self.update_bar, length=160,
                                            mode="determinate")
 
@@ -182,21 +198,65 @@ class App(tk.Tk):
                                    hands=self.hands_v.get())
 
     # ---------- updates ----------
-    def _check_update(self):
+    def _apply_online(self, startup=False):
+        on = bool(self.online_v.get())
+        netgate.set_allowed(on)
+        netgate.save_online(on)
+        if on:
+            self.check_btn.state(["!disabled"])
+            self.online_note.config(text="Update checks on.")
+            self._start_check(manual=False)
+        else:
+            self.check_btn.state(["disabled"])
+            self.online_note.config(
+                text="Offline - no internet use. Update by downloading "
+                     "manually from GitHub.")
+            self.update_bar.pack_forget()
+
+    def _manual_check(self):
+        self._start_check(manual=True)
+
+    def _start_check(self, manual):
+        if not netgate.ALLOWED:
+            return
+        self.online_note.config(text="Checking for updates...")
+        threading.Thread(target=self._check_update, args=(manual,),
+                         daemon=True).start()
+
+    def _check_update(self, manual):
         try:
             newer, version, url, _ = updater.update_available()
-        except Exception:
-            return  # offline or GitHub unreachable: stay quiet
+        except netgate.Offline:
+            return
+        except Exception as e:
+            logging.getLogger("faceblank").warning("update check: %s", e)
+            self.after(0, lambda: self.online_note.config(
+                text="Couldn't reach GitHub for updates. If the repository "
+                     "is private, the app can't see releases."
+                if manual else "Update check unavailable."))
+            return
         if newer:
             self._update_url = url
             self.after(0, lambda: self._show_update(version))
+        else:
+            self.after(0, lambda: self.online_note.config(
+                text=f"You're up to date ({__version__})."))
 
     def _show_update(self, version):
+        self.online_note.config(text="")
         self.update_label.config(
             text=f"Version {version} is available (you have {__version__}).")
-        self.update_bar.pack(fill="x", before=self.winfo_children()[1])
+        # In-place update only works for the packaged app; from source,
+        # just offer the download page.
+        if updater.is_packaged():
+            self.update_btn.pack(side="left", before=self.page_btn)
+        else:
+            self.update_btn.pack_forget()
+        self.update_bar.pack(fill="x", after=self.top)
 
     def _do_update(self):
+        if not netgate.ALLOWED:
+            return
         if self.worker and self.worker.is_alive():
             return messagebox.showinfo(
                 "Face Blanker", "Stop the current job first, then update.")
