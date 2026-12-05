@@ -45,6 +45,7 @@ class App(tk.Tk):
         self._build()
         self.after(40, self._tick)
         self._apply_online(startup=True)
+        self._refresh_vcam_status()
         self.protocol("WM_DELETE_WINDOW", self._close)
 
     # ---------- UI ----------
@@ -119,6 +120,8 @@ class App(tk.Tk):
                        command=self._setup_vcam).pack(side="left")
             ttk.Button(vb, text="Remove it",
                        command=self._remove_vcam).pack(side="left", padx=6)
+            self.vc_status = ttk.Label(vb, text="")
+            self.vc_status.pack(side="left", padx=10)
         self.vc_hint = ttk.Label(
             out, text="In Meet/Zoom/Teams, choose the virtual camera as your "
                       "camera. Start Face Blanker first.")
@@ -295,9 +298,17 @@ class App(tk.Tk):
         messagebox.showinfo(
             "Face Blanker",
             "Approve the Windows prompt and let the black window finish "
-            "(press a key if it asks).\n\nThen restart your browser or "
-            "meeting app, press Start here, and pick 'Unity Video Capture' "
-            "as the camera.")
+            "(press a key if it asks).\n\nThen fully close and reopen "
+            "Chrome (check Task Manager for leftover Chrome processes), "
+            "press Start here, and pick 'Unity Video Capture' as the "
+            "camera.")
+
+    def _refresh_vcam_status(self):
+        if hasattr(self, "vc_status"):
+            self.vc_status.config(
+                text="Installed: Unity Video Capture" if vcamlib.is_installed()
+                else "Not installed")
+            self.after(2000, self._refresh_vcam_status)
 
     def _remove_vcam(self):
         if not messagebox.askyesno("Face Blanker",

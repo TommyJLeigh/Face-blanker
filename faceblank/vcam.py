@@ -10,6 +10,7 @@ DirectShow virtual camera. Registering a camera device needs administrator
 approval, so there is a one-time "Set up virtual camera" step. OBS's virtual
 camera also works if you already have OBS.
 """
+import hashlib
 import os
 import shutil
 import sys
@@ -75,6 +76,69 @@ def friendly_error(err):
     return f"Virtual camera unavailable: {err}"
 
 
+# Where Windows lists every DirectShow video device (webcams, virtual cameras)
+_DSHOW_VIDEO = r"CLSID\{860BB310-5D01-11d0-BD3B-00A0C911CE86}\Instance"
+
+
+def registered_names():
+    """Names of the video devices Windows has registered, so the app can say
+    whether the virtual camera is really installed. Empty off Windows."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    names = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, _DSHOW_VIDEO) as key:
+            i = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(key, i)
+                except OSError:
+                    break
+                i += 1
+                try:
+                    with winreg.OpenKey(key, sub) as sk:
+                        names.append(str(winreg.QueryValueEx(sk, "FriendlyName")[0]))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return names
+
+
+def is_installed():
+    return any("unity video capture" in n.lower() for n in registered_names())
+
+
+def _same(a, b):
+    def h(p):
+        with open(p, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    return os.path.getsize(a) == os.path.getsize(b) and h(a) == h(b)
+
+
+def _sync(src, dst):
+    """Copy src into dst, skipping files that are already identical. Returns
+    the names that could not be replaced because a program has them open."""
+    os.makedirs(dst, exist_ok=True)
+    locked = []
+    for name in os.listdir(src):
+        s, d = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.isdir(s):
+            locked += _sync(s, d)
+            continue
+        try:
+            if os.path.exists(d) and _same(s, d):
+                continue
+            shutil.copy2(s, d)
+        except OSError:
+            locked.append(name)
+    return locked
+
+
 def _run_elevated(batch_name):
     """Copy the bundled files to a permanent per-user folder (the camera
     registration points at that path, so it must not move) and run the .bat
@@ -84,8 +148,12 @@ def _run_elevated(batch_name):
     src = _bundled_dir()
     if src is None:
         raise RuntimeError("The virtual camera files aren't in this build.")
-    os.makedirs(HOME_DIR, exist_ok=True)
-    shutil.copytree(src, HOME_DIR, dirs_exist_ok=True)
+    locked = _sync(src, HOME_DIR)
+    if locked:
+        raise RuntimeError(
+            "A newer virtual camera file can't replace the installed one "
+            "because a program is using it: " + ", ".join(locked) +
+            ".\nClose Chrome and any meeting apps, then try again.")
     bat = os.path.join(HOME_DIR, batch_name)
     if not os.path.isfile(bat):
         raise RuntimeError(f"{batch_name} is missing from the bundle.")
