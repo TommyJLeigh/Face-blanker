@@ -92,6 +92,48 @@ def _install_target():
     return os.path.dirname(exe)
 
 
+LOG_DIR = os.path.join(os.path.expanduser("~"), ".faceblank")
+
+
+def _log(msg):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "update.log"), "a",
+                  encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except Exception:
+        pass
+
+
+def windows_script(src, target, exe):
+    """Batch file that swaps the files in after the app has exited and then
+    relaunches it. Deliberately plain: no labels, no (...) blocks (the user's
+    folder may contain parentheses), no timeout command (needs a console
+    input), bounded retries, and everything logged."""
+    def q(path):                 # quote for cmd, and neutralise % in paths
+        return '"' + path.replace("%", "%%") + '"'
+
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "title Updating Face Blanker",
+        'set "LOG=%USERPROFILE%\\.faceblank\\update.log"',
+        "echo Updating Face Blanker, please wait...",
+        'echo [%date% %time%] helper started >> "%LOG%"',
+        "ping -n 4 127.0.0.1 >nul",
+        # /R:60 /W:1 = if a file is still locked, retry for up to a minute
+        f"robocopy {q(src)} {q(target)} /E /R:60 /W:1 /NP >> \"%LOG%\" 2>&1",
+        "set RC=%ERRORLEVEL%",
+        'echo [%date% %time%] robocopy exit code %RC% >> "%LOG%"',
+        "if %RC% GEQ 8 echo Update failed. Details are in "
+        "%USERPROFILE%\\.faceblank\\update.log",
+        "if %RC% GEQ 8 pause",
+        f"cd /d {q(target)}",
+        f'start "" {q(exe)}',
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
 def apply_and_restart(extracted):
     """Spawn the helper that swaps files after this process exits. The caller
     must quit the app right after this returns True."""
@@ -106,18 +148,16 @@ def apply_and_restart(extracted):
         src = os.path.join(extracted, "FaceBlanker")
         if not os.path.isdir(src):
             return False
-        bat = os.path.join(script_dir, "apply_update.bat")
         exe = os.path.join(target, os.path.basename(sys.executable))
-        with open(bat, "w") as f:
-            f.write(
-                "@echo off\r\n"
-                ":wait\r\n"
-                f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul\r\n'
-                "if not errorlevel 1 (timeout /t 1 /nobreak >nul & goto wait)\r\n"
-                f'robocopy "{src}" "{target}" /E /NFL /NDL /NJH /NJS /NP >nul\r\n'
-                f'start "" "{exe}"\r\n')
-        flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, new group, no window
-        subprocess.Popen(["cmd", "/c", bat], creationflags=flags, close_fds=True)
+        bat = os.path.join(script_dir, "apply_update.bat")
+        os.makedirs(LOG_DIR, exist_ok=True)
+        _log(f"applying update: src={src} target={target} exe={exe}")
+        # Bytes with explicit CRLF: text mode on Windows would double the CR.
+        with open(bat, "wb") as f:
+            f.write(windows_script(src, target, exe).encode("utf-8"))
+        CREATE_NEW_CONSOLE = 0x00000010   # visible window so problems are seen
+        subprocess.Popen(["cmd", "/c", bat], creationflags=CREATE_NEW_CONSOLE,
+                         close_fds=True)
         return True
 
     if system == "Darwin":
