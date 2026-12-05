@@ -135,21 +135,33 @@ class Finder:
 
     # ---- detectors ----
     def _boxes(self, frame):
-        """Return [(box, landmarks_or_None)]."""
+        """Return [(box, landmarks_or_None)] in full-frame pixels. Detection
+        runs on a copy no bigger than 640 px so HD video isn't slower to scan."""
         h, w = frame.shape[:2]
+        scale = min(1.0, 640.0 / max(h, w))
+        if scale < 1.0:
+            small = cv2.resize(frame, (max(1, int(w * scale)),
+                                       max(1, int(h * scale))),
+                               interpolation=cv2.INTER_AREA)
+        else:
+            small = frame
+        sh, sw = small.shape[:2]
         if self.yunet is not None:
-            self.yunet.setInputSize((w, h))
-            _, faces = self.yunet.detect(frame)
+            self.yunet.setInputSize((sw, sh))
+            _, faces = self.yunet.detect(small)
             if faces is None:
                 return []
-            return [(tuple(float(v) for v in f[:4]), f[4:8]) for f in faces]
+            return [(tuple(float(v) / scale for v in f[:4]),
+                     np.asarray(f[4:8], dtype=np.float32) / scale)
+                    for f in faces]
         if self.haar.empty() or self.haar_profile.empty():
             return []
-        gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
-        out = list(self.haar.detectMultiScale(gray, 1.1, 5, minSize=(40, 40)))
+        gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+        mn = max(20, int(40 * scale))
+        out = list(self.haar.detectMultiScale(gray, 1.1, 5, minSize=(mn, mn)))
         out += list(self.haar_profile.detectMultiScale(gray, 1.1, 5,
-                                                       minSize=(40, 40)))
-        return [(tuple(float(v) for v in b), None) for b in out]
+                                                       minSize=(mn, mn)))
+        return [(tuple(float(v) / scale for v in b), None) for b in out]
 
     @staticmethod
     def _bbox(c):

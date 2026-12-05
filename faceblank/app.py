@@ -25,6 +25,12 @@ from faceblank.version import __version__
 EFFECT_KEYS = {"Blank face": "blank", "Scratched out": "scratch",
                "Extreme grain": "grain", "Massive smear": "smear"}
 EFFECT_NAMES = list(EFFECT_KEYS)
+# camera picture size: widescreen so meeting apps show no black side bars
+RESOLUTIONS = {"720p widescreen (recommended)": (1280, 720),
+               "1080p widescreen (needs a fast PC)": (1920, 1080),
+               "480p (fastest)": (640, 480),
+               "Camera default": None}
+RES_NAMES = list(RESOLUTIONS)
 
 pyvirtualcam = vcamlib.pyvirtualcam
 
@@ -93,6 +99,10 @@ class App(tk.Tk):
         self.cam_idx = tk.IntVar(value=0)
         cam = ttk.Frame(inp)
         cam.grid(row=1, column=1, sticky="w")
+        self.res_v = tk.StringVar(value=RES_NAMES[0])
+        ttk.Label(cam, text="Quality:").pack(side="left")
+        ttk.Combobox(cam, textvariable=self.res_v, state="readonly",
+                     values=RES_NAMES, width=32).pack(side="left", padx=(4, 14))
         ttk.Label(cam, text="Camera number:").pack(side="left")
         ttk.Spinbox(cam, from_=0, to=9, width=4,
                     textvariable=self.cam_idx).pack(side="left", padx=4)
@@ -363,22 +373,38 @@ class App(tk.Tk):
         finally:
             self.after(0, lambda: self._finish(self.status_text))
 
-    def _open_capture(self, src, live):
-        """Open the input. For cameras, wait for the first real frame (the
-        camera can need a moment, especially after models finished loading)
-        and fall back to the DirectShow backend on Windows."""
+    def _open_capture(self, src, live, size=None):
+        """Open the input. For a camera: ask for the chosen picture size, and
+        wait for a real frame. If a camera won't deliver that, fall back to its
+        own default, then to the DirectShow driver on Windows."""
+        if not live:
+            cap = cv2.VideoCapture(src)
+            if cap.isOpened():
+                return cap, None
+            cap.release()
+            return None, None
+
         backends = [None]
-        if live and sys.platform == "win32":
+        if sys.platform == "win32":
             backends = [None, cv2.CAP_DSHOW]
+        attempts = []
         for be in backends:
+            if size:
+                attempts.append((be, size))
+            attempts.append((be, None))
+        for be, sz in attempts:
             cap = cv2.VideoCapture(src) if be is None else \
                 cv2.VideoCapture(src, be)
             if not cap.isOpened():
                 cap.release()
                 continue
-            if not live:
-                return cap, None
-            for _ in range(80):  # up to ~4 s
+            if sz:
+                # MJPG first: most webcams only reach HD at 30 fps with it
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, sz[0])
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, sz[1])
+                cap.set(cv2.CAP_PROP_FPS, 30)
+            for _ in range(60):  # up to ~3 s for the first frame
                 ok, frame = cap.read()
                 if ok:
                     return cap, frame
@@ -398,7 +424,8 @@ class App(tk.Tk):
             self.int_v.get(), self.hands_v.get())
 
         self.status_text = "Opening the input..."
-        cap, first = self._open_capture(src, live)
+        cap, first = self._open_capture(src, live,
+                                        RESOLUTIONS[self.res_v.get()])
         if cap is None:
             self.status_text = (
                 "Error: no picture from the camera. Close other apps using "
@@ -438,7 +465,7 @@ class App(tk.Tk):
                 else "basic face shape - outline model unavailable")
         hands = ("hands detected" if self.blanker.finder.hand_lm is not None
                  else "hand model unavailable")
-        self.status_text = f"Running ({mode}; {hands})"
+        self.status_text = f"Running {W}x{H} ({mode}; {hands})"
         if vcam:
             name = getattr(vcam, "device", None) or "the virtual camera"
             self.status_text += f" - pick '{name}' as the camera in your meeting app"

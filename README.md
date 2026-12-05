@@ -58,6 +58,10 @@ Each time:
    The meeting app now shows the blanked picture. It remembers the choice.
 
 Notes
+- **Quality** (next to Camera number) sets the camera picture size. The default,
+  720p widescreen, fills a meeting tile with no black side bars. 1080p is sharper
+  but needs a faster PC; if the window lags, drop to 720p or 480p. If a camera
+  can't deliver the size you pick, the app falls back to its own default.
 - Only one program can use your real camera at a time. If a meeting app is
   already holding it, close the camera there (or leave the call and rejoin)
   before pressing Start.
