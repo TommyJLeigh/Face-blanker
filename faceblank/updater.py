@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+import uuid
 import urllib.request
 import zipfile
 
@@ -105,7 +107,16 @@ def _log(msg):
         pass
 
 
-def windows_script(src, target, exe):
+def _log_has(token):
+    try:
+        with open(os.path.join(LOG_DIR, "update.log"), "r",
+                  encoding="utf-8", errors="replace") as f:
+            return any(("helper started " + token) in line for line in f)
+    except Exception:
+        return False
+
+
+def windows_script(src, target, exe, token="x"):
     """Batch file that swaps the files in after the app has exited and then
     relaunches it. Deliberately plain: no labels, no (...) blocks (the user's
     folder may contain parentheses), no timeout command (needs a console
@@ -119,7 +130,7 @@ def windows_script(src, target, exe):
         "title Updating Face Blanker",
         'set "LOG=%USERPROFILE%\\.faceblank\\update.log"',
         "echo Updating Face Blanker, please wait...",
-        'echo [%date% %time%] helper started >> "%LOG%"',
+        f'echo [%date% %time%] helper started {token} >> "%LOG%"',
         "ping -n 4 127.0.0.1 >nul",
         # /R:60 /W:1 = if a file is still locked, retry for up to a minute
         f"robocopy {q(src)} {q(target)} /E /R:60 /W:1 /NP >> \"%LOG%\" 2>&1",
@@ -147,18 +158,35 @@ def apply_and_restart(extracted):
     if system == "Windows":
         src = os.path.join(extracted, "FaceBlanker")
         if not os.path.isdir(src):
-            return False
+            raise RuntimeError("The downloaded update has an unexpected layout.")
         exe = os.path.join(target, os.path.basename(sys.executable))
         bat = os.path.join(script_dir, "apply_update.bat")
         os.makedirs(LOG_DIR, exist_ok=True)
-        _log(f"applying update: src={src} target={target} exe={exe}")
+        token = uuid.uuid4().hex[:10]
+        _log(f"applying update: src={src} target={target} exe={exe} token={token}")
         # Bytes with explicit CRLF: text mode on Windows would double the CR.
         with open(bat, "wb") as f:
-            f.write(windows_script(src, target, exe).encode("utf-8"))
+            f.write(windows_script(src, target, exe, token).encode("utf-8"))
+        # A folder like "C:\Users\Tommy (user)" (space AND parentheses) makes a
+        # plain `cmd /c "path"` lose its quotes and fail. `/s` plus doubled
+        # quotes makes cmd strip only the outer pair and keep the path intact.
+        # Passed as one string so Python doesn't re-quote it.
         CREATE_NEW_CONSOLE = 0x00000010   # visible window so problems are seen
-        subprocess.Popen(["cmd", "/c", bat], creationflags=CREATE_NEW_CONSOLE,
-                         close_fds=True)
-        return True
+        proc = subprocess.Popen(f'cmd.exe /d /s /c ""{bat}""',
+                                creationflags=CREATE_NEW_CONSOLE,
+                                close_fds=True)
+        # Only let the app close once the helper has proven it is running.
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            if _log_has(token):
+                return True
+            if proc.poll() is not None and not _log_has(token):
+                break
+            time.sleep(0.2)
+        raise RuntimeError(
+            "The update helper didn't start, so nothing was changed and the "
+            "app is still your current version. Details: " +
+            os.path.join(LOG_DIR, "update.log"))
 
     if system == "Darwin":
         src = os.path.join(extracted, "FaceBlanker.app")
