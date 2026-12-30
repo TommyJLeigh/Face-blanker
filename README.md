@@ -9,6 +9,13 @@ entirely on your own computer; nothing is uploaded.
 - **Scratched out** - looks scratched off the plate; the scratches keep shifting.
 - **Extreme grain** - absurd-ISO noise over the face, fading out around it.
 - **Massive smear** - the face dragged into long streaks.
+- **Datamosh (face only)** - looks like video with its keyframes deleted: the face
+  region smears and blooms in blocks along your real movement, with patchwork
+  colour-shifted blocks, and keeps moshing slowly even when you sit still. It is
+  built only from the smooth fill and the pixels around your face, so none of
+  the real face is ever in it. Effect strength: low = tidy and fast to recover,
+  high = heavy smearing. It costs more CPU than the others; if the picture
+  lags, lower the Quality setting.
 
 Every effect first replaces the face with a smooth fill, so none of the original
 face survives underneath. "Effect strength" scales scratch density, grain and

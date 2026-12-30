@@ -186,6 +186,105 @@ def smear(roi, m, field, ctx):
     return _blend(base, sm, ws)
 
 
-EFFECTS = {"blank": blank, "scratch": scratch, "grain": grain, "smear": smear}
+_GRIDS = {}
+
+
+def _grid(H, W):
+    g = _GRIDS.get((H, W))
+    if g is None:
+        if len(_GRIDS) > 16:
+            _GRIDS.clear()
+        ys, xs = np.mgrid[0:H, 0:W].astype(np.float32)
+        g = _GRIDS[(H, W)] = (ys, xs)
+    return g
+
+
+def _soft_grow(core, grow_px, sigma):
+    """Dilate a 0/1 mask by grow_px and feather it. Computed at half size
+    (the result is smooth anyway), which is much cheaper."""
+    H, W = core.shape
+    sm = cv2.resize(core, (max(2, W // 2), max(2, H // 2)),
+                    interpolation=cv2.INTER_NEAREST)
+    k = max(3, int(grow_px / 2)) | 1
+    sm = cv2.dilate(sm, np.ones((k, k), np.uint8)).astype(np.float32)
+    sm = cv2.GaussianBlur(sm, (0, 0), max(1.0, sigma / 2))
+    return cv2.resize(sm, (W, H), interpolation=cv2.INTER_LINEAR)
+
+
+class MoshState:
+    """Per-face memory for the datamosh: the 'previous picture' that new motion
+    keeps pushing around. Held in full-frame coordinates so it follows the face
+    as it moves. It is built only from the smooth fill and from pixels OUTSIDE
+    the face, so real face pixels can never end up in it."""
+
+    def __init__(self, H, W):
+        self.S = np.zeros((H, W, 3), np.uint8)
+        self.V = np.zeros((H, W), bool)
+
+
+def datamosh(roi, m, field, ctx):
+    """Face-only datamosh. Emulates a video with its keyframes removed: the
+    previous output is warped by block-sized motion vectors (so content smears
+    and blooms in blocks along the motion), and only a few random blocks are
+    refreshed. Motion comes from the real movement in the video, plus a slow
+    built-in drift so it keeps moshing even when you sit still."""
+    st, (x0, y0, x1, y1) = ctx["mosh"], ctx["rect"]
+    w, k, rng, t = ctx["w"], ctx["intensity"], ctx["rng"], ctx["t"]
+    H, W = m.shape
+
+    # 1) The face is replaced by the smooth fill before anything else happens.
+    core = (m > 0.5).astype(np.uint8)
+    rep = np.maximum(_soft_grow(core, 0.05 * w, 0.02 * w), m)
+    base = _blend(roi, field, rep)
+
+    # 2) Previous mosh picture for this spot (falls back to the clean base).
+    S = st.S[y0:y1, x0:x1].astype(np.float32)
+    V = st.V[y0:y1, x0:x1]
+    prev = np.where(V[:, :, None], S, base)
+
+    # 3) Motion vectors, one per block, whole pixels so blocks move rigidly.
+    B = int(np.clip(round(w / 12), 8, 32))
+    bh, bw = (H + B - 1) // B, (W + B - 1) // B
+    flow = ctx.get("flow")
+    if flow is None:
+        flow = np.zeros((H, W, 2), np.float32)
+    fb = cv2.resize(flow, (bw, bh), interpolation=cv2.INTER_AREA)
+    ii, jj = np.mgrid[0:bh, 0:bw]
+    drift = np.stack([np.sin(0.05 * t + 0.9 * ii + 1.7 * jj),
+                      np.cos(0.043 * t + 1.3 * ii - 0.8 * jj)], -1)
+    drift = drift.astype(np.float32) * (0.012 * w * k)
+    vec = np.rint(fb * (1.0 + 1.5 * k) + drift)
+    vec = cv2.resize(vec, (W, H), interpolation=cv2.INTER_NEAREST)
+    ys, xs = _grid(H, W)
+    adv = cv2.remap(prev, xs - vec[:, :, 0], ys - vec[:, :, 1],
+                    cv2.INTER_NEAREST, borderMode=cv2.BORDER_REPLICATE)
+
+    # 4) A few blocks refresh from the clean base (like stray intra blocks),
+    #    with a colour offset so the patchwork shows. Keeps it alive.
+    p = min(0.5, 0.025 / max(k, 0.2))
+    R = rng.random((bh, bw)) < p
+    jit = rng.normal(0, 14, (bh, bw, 3)).astype(np.float32)
+    Rf = cv2.resize(R.astype(np.uint8), (W, H),
+                    interpolation=cv2.INTER_NEAREST).astype(bool)[:, :, None]
+    jf = cv2.resize(jit, (W, H), interpolation=cv2.INTER_NEAREST)
+    adv = np.where(Rf, base + jf, adv)
+
+    # 5) Where the mosh shows: the face plus a little bloom past its edge.
+    region = np.maximum(_soft_grow(core, 0.14 * w, 0.05 * w), rep)
+    hand = ctx.get("hand")
+    if hand is not None:            # fingers in front stay untouched
+        region = region * (1 - hand)
+    r3 = region[:, :, None]
+
+    # Remember: moshed inside the region, clean (face already replaced) outside.
+    st.S[y0:y1, x0:x1] = np.clip(r3 * adv + (1 - r3) * base, 0, 255
+                                 ).astype(np.uint8)
+    st.V[y0:y1, x0:x1] = True
+    return roi * (1 - r3) + adv * r3
+
+
+EFFECTS = {"blank": blank, "scratch": scratch, "grain": grain, "smear": smear,
+           "datamosh": datamosh}
 # how far beyond the face (as a fraction of its width) each effect needs room
-MARGIN = {"blank": 0.15, "scratch": 0.25, "grain": 0.35, "smear": 1.1}
+MARGIN = {"blank": 0.15, "scratch": 0.25, "grain": 0.35, "smear": 1.1,
+          "datamosh": 0.3}

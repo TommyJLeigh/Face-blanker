@@ -23,7 +23,8 @@ from faceblank.core import FaceBlanker
 from faceblank.version import __version__
 
 EFFECT_KEYS = {"Blank face": "blank", "Scratched out": "scratch",
-               "Extreme grain": "grain", "Massive smear": "smear"}
+               "Extreme grain": "grain", "Massive smear": "smear",
+               "Datamosh (face only)": "datamosh"}
 EFFECT_NAMES = list(EFFECT_KEYS)
 # camera picture size: widescreen so meeting apps show no black side bars
 RESOLUTIONS = {"720p widescreen (recommended)": (1280, 720),

@@ -98,6 +98,9 @@ class FaceBlanker:
         self.finder = Finder(score, use_hands=True)
         self.tracker = Tracker(hold)
         self.t = 0
+        self._mosh = {}            # face id -> effects.MoshState
+        self._last_g = self._prev_g = self._cur_g = None
+        self._fscale = 1.0
 
     @property
     def mode(self):
@@ -114,6 +117,8 @@ class FaceBlanker:
         if grain is not None:
             self.grain = grain
         if effect is not None:
+            if effect != self.effect:
+                self._mosh, self._last_g = {}, None
             self.effect = effect
         if intensity is not None:
             self.intensity = intensity
@@ -125,9 +130,50 @@ class FaceBlanker:
         contours, hand_mask = self.finder.find(frame)
         if not self.hands:
             hand_mask = None
-        for tr in self.tracker.update(contours):
+        self._prep_motion(frame)
+        tracks = self.tracker.update(contours)
+        for tr in tracks:
             self._render(frame, tr, hand_mask)
+        live = {t["id"] for t in tracks}
+        self._mosh = {i: s for i, s in self._mosh.items() if i in live}
         return frame
+
+    def _prep_motion(self, frame):
+        """Keep a small grey copy of this and the previous frame (before we
+        draw on it) so the datamosh can measure real movement."""
+        if self.effect != "datamosh":
+            self._cur_g = self._prev_g = None
+            return
+        H, W = frame.shape[:2]
+        self._fscale = 0.5 if max(H, W) > 640 else 1.0
+        g = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if self._fscale != 1.0:
+            g = cv2.resize(g, None, fx=self._fscale, fy=self._fscale,
+                           interpolation=cv2.INTER_AREA)
+        last = self._last_g
+        self._prev_g = last if (last is not None and last.shape == g.shape) \
+            else None
+        self._cur_g = self._last_g = g
+
+    def _flow(self, rect, gh, gw):
+        """Optical flow (pixels per frame, full-res) inside one face region."""
+        zero = np.zeros((gh, gw, 2), np.float32)
+        if self._prev_g is None or self._cur_g is None:
+            return zero
+        f = self._fscale
+        x0, y0, x1, y1 = [int(v * f) for v in rect]
+        a = self._prev_g[y0:y1, x0:x1]
+        b = self._cur_g[y0:y1, x0:x1]
+        if a.shape[0] < 16 or a.shape[1] < 16 or a.shape != b.shape:
+            return zero
+        # Blocks only need coarse motion, so measure it on a tiny copy.
+        s2 = min(1.0, 96.0 / max(a.shape))
+        if s2 < 1.0:
+            sz = (max(16, int(a.shape[1] * s2)), max(16, int(a.shape[0] * s2)))
+            a = cv2.resize(a, sz, interpolation=cv2.INTER_AREA)
+            b = cv2.resize(b, sz, interpolation=cv2.INTER_AREA)
+        fl = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 2, 9, 2, 5, 1.1, 0)
+        return cv2.resize(fl, (gw, gh), interpolation=cv2.INTER_LINEAR) / (f * s2)
 
     def _render(self, frame, tr, hand_mask):
         H, W = frame.shape[:2]
@@ -166,5 +212,13 @@ class FaceBlanker:
                # scratches/grain re-roll every other frame, per face
                "rng": np.random.default_rng(
                    (self.t // 2) * 1009 + tr["id"] * 7919)}
+        if eff == "datamosh":
+            st = self._mosh.get(tr["id"])
+            if st is None or st.S.shape[:2] != (H, W):
+                st = self._mosh[tr["id"]] = effects.MoshState(H, W)
+            ctx.update(mosh=st, rect=(x0, y0, x1, y1),
+                       flow=self._flow((x0, y0, x1, y1), gh, gw),
+                       hand=(hand_mask[y0:y1, x0:x1]
+                             if hand_mask is not None else None))
         out = effects.EFFECTS[eff](roi, m, field, ctx)
         frame[y0:y1, x0:x1] = np.clip(out, 0, 255).astype(np.uint8)

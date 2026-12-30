@@ -16,7 +16,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("input")
     ap.add_argument("output")
-    ap.add_argument("--effect", choices=["blank", "scratch", "grain", "smear"],
+    ap.add_argument("--effect", choices=["blank", "scratch", "grain", "smear", "datamosh"],
                     default="blank")
     ap.add_argument("--intensity", type=float, default=1.0)
     ap.add_argument("--no-hands", action="store_true",
